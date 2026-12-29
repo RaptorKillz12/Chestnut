@@ -23,19 +23,25 @@ android {
     defaultConfig {
         // -PappIdSuffix=.name installs a test build beside the regular app (its own data); -PappLabel names it.
         applicationId = "org.lighttouch.android" + providers.gradleProperty("appIdSuffix").orElse("").get()
-        minSdk = 29
+        minSdk = 28
         targetSdk = 35
         versionCode = 16
         versionName = "0.0.16"
         buildConfigField("long", "SHUTDOWN_GRACE_MS", "${shutdownGraceMs}L")
         buildConfigField("String", "GIT_COMMIT", "\"$gitCommit\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk { abiFilters += providers.gradleProperty("targetAbis").orElse("arm64-v8a,x86_64").get().split(",") }
+        ndk { abiFilters += providers.gradleProperty("targetAbis").orElse("arm64-v8a").get().split(",") }
         externalNativeBuild { cmake { arguments += listOf("-DLT_NATIVE_JOBS=" + providers.gradleProperty("nativeJobs").orElse("2").get(), "-DANDROID_STL=c++_shared", "-DLT_PORTABLE_DIR=" + providers.gradleProperty("portableDir").orElse(file("../../Portable").absolutePath).get(), "-DLT_ENGINE_ROOT=" + providers.gradleProperty("engineRoot").orElse("").get(), "-DLIGHTTOUCH_QEMU_SOURCE=" + providers.gradleProperty("qemuSource").orElse("").get(), "-DOPENSSL_ROOT_DIR=" + providers.gradleProperty("networkDeps").orElse("").get()) } }
     }
-    // -Pdebuggable=false makes a debug APK the runtime may compile ahead of time. Phones with the
-    // JIT off (GrapheneOS) otherwise interpret a debuggable app's whole UI.
-    buildTypes { getByName("debug") { isDebuggable = providers.gradleProperty("debuggable").orElse("true").get().toBoolean() } }
+    buildTypes {
+        getByName("debug") {
+            isDebuggable = providers.gradleProperty("debuggable").orElse("true").get().toBoolean()
+        }
+        getByName("release") {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
     // -Pprofileable=true lets simpleperf attach from adb shell to a non-debuggable build (perf runs only).
     defaultConfig { manifestPlaceholders["profileable"] = providers.gradleProperty("profileable").orElse("false").get() }
     defaultConfig { manifestPlaceholders["appLabel"] = providers.gradleProperty("appLabel").orElse("Chestnut").get() }
@@ -147,7 +153,7 @@ providers.gradleProperty("guestToolsDir").orNull?.let { input ->
 providers.gradleProperty("mobileServicesArm64").orNull?.let { input ->
     val executables = listOf("libusbmuxd_qemu.so")
     require(executables.all { file("$input/$it").isFile }) { "mobileServicesArm64 must contain ${executables.joinToString()}" }
-    require("arm64-v8a" in providers.gradleProperty("targetAbis").orElse("arm64-v8a,x86_64").get().split(",")) {
+    require("arm64-v8a" in providers.gradleProperty("targetAbis").orElse("arm64-v8a").get().split(",")) {
         "mobileServicesArm64 requires arm64-v8a in targetAbis"
     }
     val mobileServicesJniLibs = layout.buildDirectory.dir("generated/mobileServicesJniLibs")
@@ -221,7 +227,7 @@ val engineNoticeInputs = mapOf(
 )
 val engineNoticeAssets = layout.buildDirectory.dir("generated/engineNoticeAssets")
 val prepareEngineNotices = tasks.register<Exec>("prepareEngineNotices") {
-    val selectedAbis = providers.gradleProperty("targetAbis").orElse("arm64-v8a,x86_64").get().split(",")
+    val selectedAbis = providers.gradleProperty("targetAbis").orElse("arm64-v8a").get().split(",")
     val supplied = selectedAbis.filter { engineNoticeInputs.getValue(it).isPresent }
     require(supplied.isEmpty() || supplied.size == selectedAbis.size) {
         "Provide an engine notice bundle for every packaged ABI"
@@ -270,7 +276,8 @@ tasks.register("recordApkRuntimeArtifacts") {
             "scope" to "selected main APK runtime inputs; private audit paths are not offline assets or source distribution clearance")
         val output = report.get().asFile
         output.parentFile.mkdirs()
-        output.writeText(groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(document)) + "\n")
+        output.writeText(groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(document)) + "
+")
         println("Recorded ${artifacts.size} selected runtime artifacts: ${output.name}")
     }
 }
@@ -284,7 +291,7 @@ val angleInputs = mapOf(
 ).mapValues { (_, names) -> names.map { providers.gradleProperty(it) } }
 val angleStage = layout.buildDirectory.dir("generated/angleRuntime")
 val prepareAngleRuntime = tasks.register<Exec>("prepareAngleRuntime") {
-    val packagedAbis = providers.gradleProperty("targetAbis").orElse("arm64-v8a,x86_64").get().split(",")
+    val packagedAbis = providers.gradleProperty("targetAbis").orElse("arm64-v8a").get().split(",")
     angleInputs.forEach { (abi, properties) ->
         require(properties.all { it.isPresent } || properties.none { it.isPresent }) {
             "Supply all five ANGLE runtime/closure/notice inputs and pins for $abi"
@@ -292,9 +299,6 @@ val prepareAngleRuntime = tasks.register<Exec>("prepareAngleRuntime") {
     }
     val selected = angleInputs.filterValues { properties -> properties.all { it.isPresent } }
     require(selected.keys.all { it in packagedAbis }) { "ANGLE provider ABI must be packaged in targetAbis" }
-    if ("arm64-v8a" in selected) {
-        require((android.defaultConfig.minSdk ?: 0) >= 29) { "The fixed ARM64 ANGLE provider requires minSdk >= 29" }
-    }
     inputs.file(rootProject.file("scripts/stage-angle-runtime.py"))
     inputs.property("angleABIs", selected.keys.sorted())
     selected.forEach { (abi, properties) ->
